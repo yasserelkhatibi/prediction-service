@@ -1,100 +1,71 @@
 # Microservicio de Predicción (`prediction-service`)
+
 **Asignatura:** Sistemas Operativos y Distribuidos  
-**Grado:** Ingeniería en Inteligencia Artificial  
+**Grado:** Ingeniería en Inteligencia Artificial
 
 ---
 
-## 📌 Descripción del Proyecto
-Este microservicio forma parte de una arquitectura distribuida orientada a microservicios para la monitorización y predicción del consumo de recursos mediante modelos de Deep Learning.
+## 1. ¿Qué hace este servicio?
+`prediction-service` es el encargado de **ejecutar las inferencias de Deep Learning** para predecir el consumo eléctrico a partir de un vector de 7 características (*features*), además de gestionar el historial de predicciones en MongoDB.
 
-El servicio expone una API REST construida con **Node.js** y **Express** que ejecuta inferencias de una red neuronal multicapa (MLP) exportada en formato **ONNX** a través del motor **ONNX Runtime**, encargándose del preprocesamiento estadístico (normalización Z-score) y la entrega de predicciones.
-
----
-
-## 📅 Registro de Actividades por Sesión
-
-### Sesión 1 — Sprint 1: Diseño del Sistema y Entrenamiento del Modelo
-*Fecha: 13 de noviembre de 2026*
-
-- **Diseño Arquitectónico Distribuido:**
-  - Definición de la interacción entre microservicios: *Orchestrator*, *Acquisition Service*, *Prediction Service* y la capa de *Frontend*.
-  - Elaboración de diagramas de componentes y diagramas de secuencia para el flujo de datos.
-  - Especificación formal de contratos de comunicación API REST y formatos de intercambio JSON (`contratos.pdf`).
-- **Preparación y Procesamiento de Datos:**
-  - Análisis de series temporales de consumo histórico (`X_consumo.csv`, `y_consumo.csv`).
-  - Configuración de las 7 variables predictivas: `consumo_t`, `consumo_t-1`, `consumo_t-2`, `hora`, `dia_semana`, `mes`, `dia_mes`.
-- **Entrenamiento y Exportación del Modelo:**
-  - Entrenamiento de la red neuronal Perceptrón Multicapa (MLP) en Kaggle.
-  - Exportación del modelo entrenado a formato interoperable **ONNX** (`modelo.onnx`).
-  - Generación de los parámetros de estandarización (`normalizacion.json` con vectores `mean` y `scale`).
+Expone una API REST en el puerto **`3002`** con los siguientes endpoints:
+* `GET /health`: *liveness probe* que indica si el servidor HTTP está levantado.
+* `GET /ready`: *readiness probe* que verifica si el modelo ONNX está cargado en memoria y la conexión con MongoDB está activa (`200 OK` o `503 Service Unavailable`).
+* `GET /features`: devuelve los nombres y el orden exacto de las 7 variables esperadas (`consumo_t`, `consumo_t-1`, `consumo_t-2`, `hora`, `dia_semana`, `mes`, `dia_mes`).
+* `POST /predictions`: valida y normaliza las 7 `features`, ejecuta la predicción con el modelo ONNX, guarda el resultado en MongoDB y devuelve `{ predictionId, prediction, timestamp, latencyMs, dataId }`.
+* `GET /predictions`, `GET /predictions/:id`, `DELETE /predictions/:id`: consulta y eliminación del historial de predicciones almacenadas.
 
 ---
 
-### Sesión 2 — Sprint 2: Creación y Refactorización del Microservicio
-*Fecha: 20 de noviembre de 2026*
+## 2. ¿Cómo lo hace?
+Sigue una arquitectura modular por capas (`routes` → `controllers` → `services` → `models`):
 
-- **Puesta en Marcha del Entorno:**
-  - Inicialización del repositorio Git `prediction-service` configurado con `.gitignore` específico para Node.js.
-  - Creación del proyecto con `package.json` e instalación de dependencias núcleo: `express` y `onnxruntime-node`.
-  - Integración de los artefactos del modelo en el directorio local `modelo/`.
-- **Implementación Monolítica Inicial:**
-  - Construcción de un primer prototipo en `server.js` que unificaba en un solo archivo la configuración HTTP, middlewares, inferencia ONNX y endpoints.
-  - Respaldo de esta versión funcional inicial en `server_old.js`.
-- **Refactorización a Arquitectura Modular por Capas:**
-  - **Capa de Configuración de la App (`src/app.js`):** Desacoplamiento de la inicialización de Express, configuración de middleware para parsing JSON (`express.json()`) y montaje de enrutadores.
-  - **Capa de Rutas (`src/routes/prediction.routes.js`):** Definición declarativa de endpoints mediante `express.Router()`.
-  - **Capa de Controladores (`src/controllers/prediction.controller.js`):** Recepción de peticiones HTTP, extracción de parámetros, invocación de la lógica de negocio y gestión de respuestas/códigos de error (`200 OK`, `400 Bad Request`, `500 Internal Server Error`).
-  - **Capa de Servicios (`src/services/prediction.service.js`):** Aislamiento completo de la lógica de negocio y Machine Learning (independiente de Express):
-    - Ciclo de vida del modelo con inicialización asíncrona de la sesión ONNX (`initModel`).
-    - Validación rigurosa de entradas (comprobación de array, dimensión exacta de 7 variables y finitud numérica).
-    - Transformación y escalado de datos mediante normalización Z-score.
-    - Conversión a tensor `Float32` y ejecución de la inferencia.
-  - **Punto de Arranque Asíncrono (`server.js`):** Implementación de arranque seguro donde la sesión de inferencia ONNX se carga obligatoriamente en memoria antes de comenzar a escuchar peticiones en el puerto `3002`.
+1. **Precarga del modelo al arrancar (`server.js` / `initModel`):** antes de aceptar peticiones, carga `modelo/modelo.onnx` en una sesión de **ONNX Runtime** y lee los parámetros estadísticos de `modelo/normalizacion.json` (`mean` y `scale`).
+2. **Validación de entrada (`prediction.service.js`):** comprueba que `features` sea un array de exactamente 7 números finitos.
+3. **Preprocesamiento (Normalización Z-score):** transforma cada variable aplicando $(x - \text{mean}) / \text{scale}$ con los mismos parámetros del entrenamiento.
+4. **Inferencia ONNX:** construye un tensor `Float32`, ejecuta la red neuronal multicapa (MLP) mediante `onnxruntime-node` y mide la latencia en milisegundos.
+5. **Persistencia:** almacena en MongoDB (colección `predictions`) el valor predicho, `predictionId`, `dataId`, `timestamp` y `latencyMs`.
 
 ---
 
-## 🛠️ Estructura Actual del Microservicio
+## 3. Tecnologías utilizadas
+* **Runtime:** Node.js (CommonJS)
+* **Framework web:** Express (`^5.3.0`)
+* **Motor de inferencia IA:** `onnxruntime-node` (`^1.31.1`) ejecutando un modelo MLP exportado en formato **ONNX** (`modelo.onnx`)
+* **Base de datos y ODM:** MongoDB (`^7.9.1`) + Mongoose (`^9.12.3`)
+* **Configuración:** `dotenv` (`^18.0.10`) mediante variables de entorno (`PORT`, `MONGO_URI`)
+* **Contenerización:** Docker (`Dockerfile`) y Docker Compose
 
-```text
-prediction-service/
-├── modelo/
-│   ├── modelo.onnx             # Modelo ONNX exportado
-│   └── normalizacion.json      # Medias y desviaciones de las 7 variables
-├── src/
-│   ├── app.js                  # Configuración de Express y middlewares
-│   ├── controllers/
-│   │   └── prediction.controller.js  # Manejador de peticiones y respuestas HTTP
-│   ├── routes/
-│   │   └── prediction.routes.js      # Enrutador de la API REST
-│   └── services/
-│       └── prediction.service.js     # Lógica de inferencia, validación y normalización
-├── node_modules/               # Dependencias del proyecto
-├── .gitignore                  # Exclusiones de Git para Node.js
-├── package.json                # Metadatos y dependencias (Express, ONNX Runtime)
-├── package-lock.json           # Árbol de dependencias bloqueado
-├── server.js                   # Punto de entrada principal con precarga del modelo
-├── server_old.js               # Versión previa monolítica (respaldo pre-refactorización)
-└── README.md                   # Documentación y bitácora del proyecto
+---
+
+## 4. Relación con el resto del proyecto
+Dentro de la arquitectura distribuida de 3 microservicios:
+* **Recibe peticiones de:** `orquestator-service` (que llama a `POST http://prediction-service:3002/predictions` enviando las `features` y `meta.dataId`).
+* **Consume los artefactos de IA:** generados en el Sprint 1 (`modelo.onnx` y `normalizacion.json`).
+* **Se conecta con:** **MongoDB** (`mongodb://mongodb:27017/prediction` en Docker) para guardar y consultar el registro de predicciones.
+* **Responsabilidad exclusiva:** `acquisition-service` entrega las variables sin normalizar; la normalización Z-score y la inferencia pertenecen únicamente a `prediction-service`.
+
+---
+
+## 5. Diagramas de Arquitectura y Flujo
+
+### Pipeline de inferencia (`POST /predictions`)
+
+```mermaid
+flowchart TD
+    Req["POST /predictions (features[7], meta)"] --> Val["Validación: array de 7 números finitos"]
+    Val --> Norm["Normalización Z-score (mean y scale)"]
+    Norm --> Tensor["Construcción de Tensor Float32"]
+    Tensor --> ONNX["Inferencia MLP (ONNX Runtime)"]
+    ONNX --> Save["Guardar en MongoDB (predictions)"]
+    Save --> Res["201 Created { predictionId, prediction, timestamp, latencyMs }"]
 ```
 
----
+### Posición en el sistema distribuido
 
-## 🚀 Endpoints Disponibles
-
-| Método | Endpoint | Descripción | Formato Body | Respuesta Exitosa |
-| :---: | :--- | :--- | :--- | :--- |
-| **GET** | `/features` | Consulta los nombres de las 7 variables requeridas | Ninguno | `200 OK` `{ "features": [...] }` |
-| **POST** | `/predictions` | Realiza una predicción, calcula metadatos y persiste en MongoDB | `{ "features": [v1, ..., v7], "dataId": "opcional" }` | `200 OK` `{ "predictionId": "...", "prediction": <float>, "timestamp": "...", "latencyMs": <int>, "dataId": "..." }` |
-| **GET** | `/predictions` | Obtiene el historial completo de predicciones almacenadas | Ninguno | `200 OK` `{ "predictions": [...] }` |
-| **GET** | `/predictions/:id` | Consulta una predicción por `_id` de Mongo o `predictionId` UUID | Ninguno | `200 OK` `{ "prediction": {...} }` |
-| **DELETE**| `/predictions/:id` | Elimina una predicción del registro por `_id` o `predictionId` | Ninguno | `200 OK` `{ "mensaje": "..." }` |
-| **GET** | `/health` | Liveness probe: estado general y tiempo de actividad del servicio | Ninguno | `200 OK` `{ "status": "ok", "uptime": <float> }` |
-| **GET** | `/ready` | Readiness probe: verifica modelo ONNX cargado y conexión activa con MongoDB | Ninguno | `200 OK` `{ "ready": true }` / `503 Service Unavailable` |
-
----
-
-## 💾 Persistencia y Base de Datos (MongoDB)
-- **Base de datos:** `prediction-service`
-- **Cadena de conexión por defecto:** `mongodb://127.0.0.1:27017/prediction-service` (configurable vía variable de entorno `MONGO_URI`).
-- **Colección:** `predictions` (gestionada mediante Mongoose con esquema estricto y auditoría de latencia).
-- **Control de arranque:** Si MongoDB no está iniciado (servicio manual en Windows), el servidor se inicia en modo resiliente reportando `ready: false` hasta que el servicio de BD esté activo.
+```mermaid
+flowchart LR
+    Orq["orquestator-service (:8080)"] -->|POST /predictions| Pred["prediction-service (:3002)"]
+    Model["modelo.onnx + normalizacion.json"] -->|Precarga en memoria| Pred
+    Pred -->|Guarda predicción| Mongo[("MongoDB (:27017)")]
+```
