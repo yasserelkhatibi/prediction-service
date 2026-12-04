@@ -1,3 +1,5 @@
+require("dotenv").config();
+
 const mongoose = require("mongoose");
 const app = require("./src/app");
 const predictionService = require("./src/services/prediction.service");
