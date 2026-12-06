@@ -1,6 +1,9 @@
 const crypto = require("crypto");
 const predictionService = require("../services/prediction.service");
 
+// Versión del modelo expuesta en la sonda de readiness
+const MODEL_VERSION = process.env.MODEL_VERSION || "v1.0";
+
 // Consultar características requeridas
 function getFeatures(req, res) {
     res.json({
@@ -11,7 +14,17 @@ function getFeatures(req, res) {
 // Procesar petición de predicción y persistir en MongoDB
 async function predict(req, res) {
     try {
-        const { features, dataId = null } = req.body || {};
+        const features = req.body?.features;
+        // Contrato: el dataId viaja en meta.dataId
+        const dataId = req.body?.meta?.dataId ?? null;
+
+        // Contrato: 503 si el servicio no está preparado (/ready = false)
+        if (!predictionService.isReady()) {
+            return res.status(503).json({
+                error: "Model is not ready"
+            });
+        }
+
         const start = Date.now();
         const prediccion = await predictionService.predict(features);
         const latencyMs = Date.now() - start;
@@ -25,14 +38,10 @@ async function predict(req, res) {
             features
         };
 
-        // Persistir en MongoDB
-        try {
-            await predictionService.savePrediction(resultado);
-        } catch (dbError) {
-            console.error("Error al persistir la predicción en la base de datos:", dbError);
-        }
+        // Persistir en MongoDB. Si falla, el contrato exige 500.
+        await predictionService.savePrediction(resultado);
 
-        res.json({
+        res.status(201).json({
             predictionId: resultado.predictionId,
             prediction: resultado.prediction,
             timestamp: resultado.timestamp,
@@ -106,6 +115,7 @@ async function deletePrediction(req, res) {
 function health(req, res) {
     res.json({
         status: "ok",
+        service: "prediction-service",
         uptime: process.uptime()
     });
 }
@@ -113,9 +123,16 @@ function health(req, res) {
 // Probe de readiness
 function ready(req, res) {
     if (predictionService.isReady()) {
-        res.json({ ready: true });
+        res.json({
+            ready: true,
+            modelVersion: MODEL_VERSION
+        });
     } else {
-        res.status(503).json({ ready: false });
+        res.status(503).json({
+            ready: false,
+            modelVersion: MODEL_VERSION,
+            message: "Model is not ready"
+        });
     }
 }
 
